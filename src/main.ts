@@ -1,10 +1,11 @@
-import './styles.css';
+//import './styles.css';
 import { Book } from './task1-types';
 import { applyFilters, filterByAuthor, filterByMinYear } from './task3-filters';
 import { createBookFromForm } from "./task4-integration";
 import { filterByTitle, sortBooks } from './task5-utils';
 import { BookCatalog } from './task6-classes';
 import { Wishlist } from './task7-wishlist';
+import { fetchBooks, saveBook, deleteBook } from './api';
 
 // ============================================================
 // ИСХОДНОЕ СОСТОЯНИЕ
@@ -16,27 +17,10 @@ type AsyncState<T> =
   | { status: 'error', message: string };
 
 let state: AsyncState<Book[]> = { status: 'loading' };
-let saveErrorMessage = '';
+let errorMessage = '';
 
 let catalog = new BookCatalog('main', []);
 let wishlist = new Wishlist();
-
-// Загрузка из localStorage (в практике 4-1 переедет в mock-api.ts)
-async function fetchBooks(): Promise<Book[]> {
-  await new Promise(resolve => setTimeout(resolve, 800));
-  if (Math.random() < 0.2) {
-    throw new Error('Сбой сети. Нет книжек книги.');
-  }
-  const savedCatalog = localStorage.getItem('catalog');
-  if (savedCatalog) {
-    const parsed = JSON.parse(savedCatalog);
-    return parsed.books;
-  }
-  return [
-    { id: '1', title: 'TypeScript Guide', authors: ['John Doe'], year: 2024 },
-    { id: '2', title: 'JavaScript Basics', authors: ['Jane Smith'], year: 2022 },
-  ];
-}
 
 const savedWishlist = localStorage.getItem('wishlist');
 if (savedWishlist) {
@@ -44,27 +28,15 @@ if (savedWishlist) {
 }
 
 // ============================================================
-// СОХРАНЕНИЕ (в практике 4-1 переедет в mock-api.ts)
+// ВРЕМЕННОЕ СООБЩЕНИЕ ОБ ОШИБКЕ
 // ============================================================
-async function saveBooks(books: Book[]): Promise<void> {
-  await new Promise(resolve => setTimeout(resolve, 500));
-  localStorage.setItem('catalog', JSON.stringify({
-    id: catalog.id,
-    books: books
-  }));
-}
-
-async function saveCatalog() {
-  try {
-    await saveBooks(catalog.getBooks());
-    saveErrorMessage = '';
-  } catch (error) {
-    saveErrorMessage = error instanceof Error ? error.message : 'Ошибка сохранения';
-    setTimeout(() => {
-      saveErrorMessage = '';
-      render();
-    }, 3000);
-  }
+function showTemporaryError(error: unknown) {
+  errorMessage = error instanceof Error ? error.message : 'Ошибка';
+  render();
+  setTimeout(() => {
+    errorMessage = '';
+    render();
+  }, 3000);
 }
 
 function saveWishlist() {
@@ -80,7 +52,6 @@ const form = document.querySelector('#bookForm') as HTMLFormElement;
 const filterBtn = document.querySelector('#applyFilters') as HTMLButtonElement;
 const authorInput = document.querySelector('#filterAuthor') as HTMLInputElement;
 const yearInput = document.querySelector('#filterYear') as HTMLInputElement;
-const errorMessage = document.querySelector('#errorMessage') as HTMLDivElement;
 const searchInput = document.querySelector('#searchInput') as HTMLInputElement;
 const sortBySelect = document.querySelector('#sortBy') as HTMLSelectElement;
 
@@ -105,16 +76,21 @@ function createBookCard(book: Book): HTMLDivElement {
   const deleteBtn = document.createElement('button');
   deleteBtn.textContent = 'Удалить';
   deleteBtn.addEventListener('click', async () => {
-    catalog.removeBook(book.id);
-    await saveCatalog();
-    if (state.status === 'success') {
-      state = { status: 'success', data: catalog.getBooks() };
+    if (state.status !== 'success') return;
+
+    const rest = state.data.filter((b) => b.id !== book.id);
+    try {
+      await deleteBook(book.id);
+      catalog.removeBook(book.id);
+      state = { status: 'success', data: rest };
+      render();
+    } catch (error) {
+      showTemporaryError(error);
     }
-    render();
   });
   card.append(deleteBtn);
 
-  // Кнопка «Избранное» 
+  // Кнопка «Избранное»
   const favBtn = document.createElement('button');
   favBtn.textContent = wishlist.has(book.id) ? '❤️ В избранном' : '🤍 В избранное';
   favBtn.addEventListener('click', () => {
@@ -176,11 +152,11 @@ function render() {
   bookList.innerHTML = '';
   wishlistContainer.innerHTML = '';
 
-  if (saveErrorMessage) {
-    const saveErrorDiv = document.createElement('div');
-    saveErrorDiv.textContent = saveErrorMessage;
-    saveErrorDiv.style.color = 'orange';
-    bookList.append(saveErrorDiv);
+  if (errorMessage) {
+    const errorDiv = document.createElement('div');
+    errorDiv.textContent = errorMessage;
+    errorDiv.style.color = 'orange';
+    bookList.append(errorDiv);
   }
 
   switch (state.status) {
@@ -209,7 +185,7 @@ function render() {
 // Первичная отрисовка
 async function initApp() {
   state = { status: 'loading' };
-  saveErrorMessage = '';
+  errorMessage = '';
   render();
   try {
     const books = await fetchBooks();
@@ -228,21 +204,27 @@ document.addEventListener('DOMContentLoaded', initApp);
 // ============================================================
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  errorMessage.textContent = '';
+  errorMessage = '';
+
+  let newBook: Book;
+  try {
+    const formData = new FormData(form);
+    newBook = createBookFromForm(formData);
+  } catch (error) {
+    showTemporaryError(error);
+    return;
+  }
+
   if (state.status !== 'success') return;
 
   try {
-    const formData = new FormData(form);
-    const newBook = createBookFromForm(formData);
-    catalog.addBook(newBook);
-    await saveCatalog();
-    state = { status: 'success', data: catalog.getBooks() };
+    const savedBook = await saveBook(newBook); // сервер присвоил id
+    catalog.addBook(savedBook);
+    state = { status: 'success', data: [...state.data, savedBook] };
     form.reset();
     render();
   } catch (error) {
-    if (error instanceof Error) {
-      errorMessage.textContent = error.message;
-    }
+    showTemporaryError(error); // список не трогаем
   }
 });
 
